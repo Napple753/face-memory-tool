@@ -5,6 +5,7 @@ import type {
   ColumnMapping,
   CompositeResult,
   DetectedBox,
+  ExcelParseResult,
   ExcelRow,
   FaceBox,
   Member,
@@ -12,6 +13,17 @@ import type {
 } from '../types'
 import { FORMAT_VERSION } from '../utils/progress-storage'
 import { renderAnswerTemplate } from '../utils/answer-template'
+
+function memberTextFromRow(
+  mapping: ColumnMapping,
+  row: ExcelRow,
+): Pick<Member, 'name' | 'division' | 'answerText'> {
+  return {
+    name: String(row.cells[mapping.nameColumn] ?? ''),
+    division: String(row.cells[mapping.divisionColumn] ?? ''),
+    answerText: renderAnswerTemplate(mapping.answerTemplate, row.cells),
+  }
+}
 
 export const useAnnotationStore = defineStore('annotation', {
   state: () => ({
@@ -170,15 +182,28 @@ export const useAnnotationStore = defineStore('annotation', {
     },
     applyColumnMapping(mapping: ColumnMapping) {
       this.columnMapping = mapping
-      this.members = this.excelRows.map((row) => {
-        const answerText = renderAnswerTemplate(mapping.answerTemplate, row.cells)
-        return {
-          id: row.id,
-          name: String(row.cells[mapping.nameColumn] ?? ''),
-          division: String(row.cells[mapping.divisionColumn] ?? ''),
-          answerText,
-          photoDataUrl: this.photoMatches[row.id] ?? undefined,
-        }
+      this.members = this.excelRows.map((row) => ({
+        id: row.id,
+        ...memberTextFromRow(mapping, row),
+        photoDataUrl: this.photoMatches[row.id] ?? undefined,
+      }))
+    },
+    // Swaps in a re-uploaded Excel file after restoreState(), with rows
+    // already re-keyed to the saved ids (see excel-reconcile.ts). Text edits
+    // in the file (names, divisions, answer columns) flow through to members;
+    // photos and boxes stay as saved, keeping any manual photo fixes.
+    rebindExcel(rows: ExcelRow[], parsed: ExcelParseResult, file: File) {
+      this.excelColumns = parsed.columns
+      this.excelRows = rows
+      this.usedSheets = parsed.usedSheets
+      this.unusedSheets = parsed.unusedSheets
+      this.originalExcelFile = file
+      const mapping = this.columnMapping
+      if (!mapping) return
+      const rowsById = new Map(rows.map((row) => [row.id, row]))
+      this.members = this.members.map((member) => {
+        const row = rowsById.get(member.id)
+        return row ? { ...member, ...memberTextFromRow(mapping, row) } : member
       })
     },
     setMissingPhotoOverride(memberId: string, dataUrl: string | null) {

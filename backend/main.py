@@ -213,6 +213,14 @@ async def get_original_excel():
     )
 
 
+@app.delete("/api/original-excel")
+async def delete_original_excel():
+    # Called when a progress JSON is imported without a matching Excel, so a
+    # leftover file from an earlier session isn't picked up on reload.
+    progress_store.delete_original_excel()
+    return {"ok": True}
+
+
 static_dir = paths.resource_dir("backend", "static")
 if os.path.isdir(static_dir):
     app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")

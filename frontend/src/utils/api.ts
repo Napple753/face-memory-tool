@@ -20,6 +20,12 @@ export async function fetchOriginalExcel(): Promise<File | null> {
   return new File([blob], 'original.xlsx', { type: blob.type })
 }
 
+// Removes the server-side copy saved by uploadExcel(), so a stale file from an
+// earlier session isn't restored on reload after importing progress without it.
+export async function deleteOriginalExcel(): Promise<void> {
+  await fetch('/api/original-excel', { method: 'DELETE' }).catch(() => undefined)
+}
+
 export async function uploadExcel(file: File): Promise<ExcelParseResult> {
   const formData = new FormData()
   formData.append('file', file)
