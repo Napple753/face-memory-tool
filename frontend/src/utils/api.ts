@@ -119,9 +119,15 @@ export async function exportExcel(
     replacements: PhotoReplacement[]
   },
 ): Promise<ExcelExportResult> {
+  const { groupPhotoDataUrl, ...rest } = metadata
+  // The photo goes in its own file part rather than inside the metadata JSON:
+  // the backend (Starlette) caps non-file form fields at 1 MB, which a typical
+  // group photo's data URL exceeds.
+  const groupPhoto = await (await fetch(groupPhotoDataUrl)).blob()
   const formData = new FormData()
   formData.append('file', originalFile)
-  formData.append('metadata', JSON.stringify(metadata))
+  formData.append('group_photo', groupPhoto, 'group-photo')
+  formData.append('metadata', JSON.stringify(rest))
   const response = await fetch('/api/export/excel', {
     method: 'POST',
     body: formData,

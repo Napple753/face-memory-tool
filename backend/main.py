@@ -78,7 +78,6 @@ class PhotoReplacementIn(BaseModel):
 
 class ExcelExportMetadata(BaseModel):
     photoColumn: str | None = None
-    groupPhotoDataUrl: str
     groupPhotoWidth: int
     groupPhotoHeight: int
     replacements: list[PhotoReplacementIn]
@@ -143,13 +142,18 @@ async def export_html(req: ExportRequest):
 
 
 @app.post("/api/export/excel")
-async def export_excel(file: UploadFile, metadata: str = Form(...)):
+async def export_excel(file: UploadFile, group_photo: UploadFile, metadata: str = Form(...)):
+    # The group photo travels as its own file part, not inside `metadata`:
+    # Starlette caps non-file form fields at 1 MB (max_part_size), so a
+    # base64 data URL of a typical group photo there was rejected with
+    # "Part exceeded maximum size of 1024KB". File parts have no such cap.
     try:
         meta = ExcelExportMetadata.model_validate_json(metadata)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid export metadata")
 
     original_bytes = await file.read()
+    group_photo_bytes = await group_photo.read()
     replacements = [
         excel_photo_replacer.PhotoReplacement(
             sheet_name=r.sheetName,
@@ -163,7 +167,7 @@ async def export_excel(file: UploadFile, metadata: str = Form(...)):
             file_bytes=original_bytes,
             photo_column=meta.photoColumn,
             replacements=replacements,
-            group_photo_data_url=meta.groupPhotoDataUrl,
+            group_photo_bytes=group_photo_bytes,
             group_photo_width=meta.groupPhotoWidth,
             group_photo_height=meta.groupPhotoHeight,
         )

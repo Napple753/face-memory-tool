@@ -17,7 +17,6 @@ schema-required position that's too easy to get subtly wrong, so that edge
 case is skipped rather than risking a corrupt file.
 """
 
-import base64
 import io
 import posixpath
 import re
@@ -68,7 +67,7 @@ def replace_photos(
     file_bytes: bytes,
     photo_column: str | None,
     replacements: list[PhotoReplacement],
-    group_photo_data_url: str,
+    group_photo_bytes: bytes,
     group_photo_width: int,
     group_photo_height: int,
 ) -> tuple[bytes, int]:
@@ -91,7 +90,7 @@ def replace_photos(
             "put the replacement photos in."
         )
 
-    group_image = _decode_data_url(group_photo_data_url)
+    group_image = Image.open(io.BytesIO(group_photo_bytes)).convert("RGB")
     group_photo_width = group_photo_width or group_image.width
     group_photo_height = group_photo_height or group_image.height
 
@@ -525,8 +524,3 @@ def _crop_portrait(
     buf = io.BytesIO()
     cropped.convert("RGB").save(buf, format="PNG")
     return buf.getvalue()
-
-
-def _decode_data_url(data_url: str) -> Image.Image:
-    _, encoded = data_url.split(",", 1)
-    return Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGB")
