@@ -44,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useAnnotationStore } from '../stores/annotationStore'
 import type { FaceBox } from '../types'
 
@@ -63,6 +63,12 @@ const draggingBoxId = ref<string | null>(null)
 // a window/container resize, box positions would otherwise stay computed
 // against a stale width until some unrelated store change forced a re-render.
 const renderedWidth = ref(0)
+// Likewise a ref, not read off imgRef: scale() returning early on an
+// unloaded image (naturalWidth 0) used to skip reading renderedWidth, so the
+// first render tracked neither and the boxes never re-scaled once the photo
+// loaded -- after importing a progress JSON they stayed at full-size
+// coordinates, off the faces, until some unrelated change re-rendered them.
+const naturalWidth = ref(0)
 let resizeObserver: ResizeObserver | null = null
 
 let dragStart: { x: number; y: number } | null = null
@@ -72,6 +78,7 @@ let dragPointerStart: { x: number; y: number } | null = null
 function onImageLoad() {
   if (imgRef.value) {
     store.setGroupPhotoDimensions(imgRef.value.naturalWidth, imgRef.value.naturalHeight)
+    naturalWidth.value = imgRef.value.naturalWidth
     renderedWidth.value = imgRef.value.clientWidth
   }
 }
@@ -81,15 +88,20 @@ onMounted(() => {
     if (imgRef.value) renderedWidth.value = imgRef.value.clientWidth
   })
   if (imgRef.value) resizeObserver.observe(imgRef.value)
+  // A data URL can finish decoding before this runs; don't rely on @load.
+  if (imgRef.value?.complete && imgRef.value.naturalWidth) onImageLoad()
 })
 
 onUnmounted(() => {
   resizeObserver?.disconnect()
 })
 
+const scaleFactor = computed(() =>
+  naturalWidth.value && renderedWidth.value ? renderedWidth.value / naturalWidth.value : 1,
+)
+
 function scale(): number {
-  if (!imgRef.value?.naturalWidth || !renderedWidth.value) return 1
-  return renderedWidth.value / imgRef.value.naturalWidth
+  return scaleFactor.value
 }
 
 function toImageCoords(clientX: number, clientY: number): { x: number; y: number } {
