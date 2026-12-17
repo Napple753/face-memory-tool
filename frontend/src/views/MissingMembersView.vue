@@ -75,9 +75,13 @@
           type="number"
           min="1"
           label="Grid rows"
-          style="max-width: 160px"
+          :placeholder="compositeResult?.rows ? `auto (${compositeResult.rows})` : 'auto'"
+          persistent-placeholder
+          clearable
+          style="max-width: 180px"
           class="mt-4"
-          hide-details
+          hint="Leave blank to fill each row across the photo"
+          persistent-hint
         />
       </template>
 
@@ -146,6 +150,16 @@ function averageInPhotoBoxSize(): { thumbWidth: number; thumbHeight: number } | 
   return { thumbWidth: Math.round(w), thumbHeight: Math.round(h) }
 }
 
+// Only a row count the user actually typed is sent. The automatic layout
+// (blank) fills each row across the photo's width before wrapping; echoing
+// its row count back into this field used to make the next regenerate treat
+// it as a request, which balances rows instead (20 members: 14 + 6 became
+// 10 + 10, leaving the right side empty).
+function requestedRows(): number | null {
+  const value = rows.value
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : null
+}
+
 // Which photo each member had when compositeResult was generated, so a
 // grid box's photoCrop is only reused for the crop editor while it still
 // refers to the same photo (not one uploaded since).
@@ -165,12 +179,11 @@ async function regenerate() {
         photoDataUrl: photos[m.id],
         cropBox: photos[m.id] ? store.missingPhotoCrops[m.id] : undefined,
       })),
-      rows: rows.value,
+      rows: requestedRows(),
       ...averageInPhotoBoxSize(),
     })
     compositePhotos = photos
     compositeResult.value = result
-    rows.value = result.rows || null
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not build preview'
   } finally {
