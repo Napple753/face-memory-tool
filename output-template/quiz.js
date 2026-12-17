@@ -21,38 +21,165 @@
   tabBrowse.addEventListener('click', function () { switchTab('browse'); });
   tabQuiz.addEventListener('click', function () { switchTab('quiz'); });
 
-  // Division list is shared by the browse filter dropdown and the quiz setup checkboxes.
+  // Division list is shared by the browse filter dropdown and the quiz setup
+  // checkboxes. A division like "Eng/Apps/iOS" is shown as a tree (Eng >
+  // Apps > iOS) where checking a parent checks everything under it. Leaf
+  // checkboxes carry the actual division strings (in `_values`); parent
+  // checkboxes only drive their descendants and show checked / partially
+  // checked (indeterminate) / unchecked.
+  function divisionOf(member) {
+    return member.division || '(none)';
+  }
+
   var divisions = [];
   MEMBER_DATA.forEach(function (member) {
-    var division = member.division || '(none)';
+    var division = divisionOf(member);
     if (divisions.indexOf(division) === -1) divisions.push(division);
   });
 
-  function populateDivisionCheckboxes(container, divisionValues) {
-    divisionValues.forEach(function (division) {
-      var label = document.createElement('label');
-      label.className = 'division-option';
-      var checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = division;
-      checkbox.checked = true;
-      label.appendChild(checkbox);
-      label.appendChild(document.createTextNode(' ' + division));
-      container.appendChild(label);
+  function newTreeNode(name) {
+    return { name: name, children: [], byName: Object.create(null), values: [] };
+  }
+
+  // First-appearance order is kept at every level. Segments are trimmed, so
+  // "Eng / Web" and "Eng/Web" land on the same node (both strings are kept
+  // as that node's values).
+  function buildDivisionTree(values) {
+    var root = newTreeNode('');
+    values.forEach(function (value) {
+      var parts = value.split('/')
+        .map(function (part) { return part.trim(); })
+        .filter(function (part) { return part; });
+      if (!parts.length) parts = [value];
+      var node = root;
+      parts.forEach(function (part) {
+        if (!node.byName[part]) {
+          node.byName[part] = newTreeNode(part);
+          node.children.push(node.byName[part]);
+        }
+        node = node.byName[part];
+      });
+      node.values.push(value);
     });
+    return root;
   }
 
-  function checkboxesIn(container) {
-    return Array.prototype.slice.call(container.querySelectorAll('input[type=checkbox]'));
+  var divisionTree = buildDivisionTree(divisions);
+  var divisionsAreHierarchical = divisionTree.children.some(function (node) {
+    return node.children.length > 0;
+  });
+
+  function makeDivisionCheckbox(className, text) {
+    var label = document.createElement('label');
+    label.className = 'division-option';
+    var checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = className;
+    checkbox.checked = true;
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode(' ' + text));
+    return { label: label, checkbox: checkbox };
   }
 
+  function renderDivisionNode(parentEl, node) {
+    if (!node.children.length) {
+      var leaf = makeDivisionCheckbox('division-leaf', node.name);
+      leaf.checkbox._values = node.values;
+      parentEl.appendChild(leaf.label);
+      return;
+    }
+
+    var group = document.createElement('div');
+    group.className = 'division-group';
+    var header = document.createElement('div');
+    header.className = 'division-group-header';
+    var expand = document.createElement('button');
+    expand.type = 'button';
+    expand.className = 'division-expand';
+    expand.textContent = '▸';
+    expand.setAttribute('aria-expanded', 'false');
+    expand.setAttribute('aria-label', 'Expand ' + node.name);
+    var parent = makeDivisionCheckbox('division-parent', node.name);
+    header.appendChild(expand);
+    header.appendChild(parent.label);
+
+    var childrenEl = document.createElement('div');
+    childrenEl.className = 'division-group-children';
+    childrenEl.hidden = true;
+    if (node.values.length) {
+      // Members whose division is exactly this parent (e.g. "Eng" alongside
+      // "Eng/Web"): a leaf of their own so they can be picked separately.
+      var direct = makeDivisionCheckbox('division-leaf', '(direct)');
+      direct.checkbox._values = node.values;
+      childrenEl.appendChild(direct.label);
+    }
+    node.children.forEach(function (child) { renderDivisionNode(childrenEl, child); });
+
+    expand.addEventListener('click', function () {
+      childrenEl.hidden = !childrenEl.hidden;
+      expand.textContent = childrenEl.hidden ? '▸' : '▾';
+      expand.setAttribute('aria-expanded', String(!childrenEl.hidden));
+    });
+
+    group.appendChild(header);
+    group.appendChild(childrenEl);
+    parentEl.appendChild(group);
+  }
+
+  function populateDivisionCheckboxes(container) {
+    container.classList.toggle('division-tree', divisionsAreHierarchical);
+    divisionTree.children.forEach(function (node) { renderDivisionNode(container, node); });
+  }
+
+  function leafCheckboxesIn(container) {
+    return Array.prototype.slice.call(container.querySelectorAll('input.division-leaf'));
+  }
+
+  // Set a checkbox to checked / unchecked / indeterminate from its leaves.
+  function syncFromLeaves(checkbox, leaves) {
+    var checkedCount = leaves.filter(function (cb) { return cb.checked; }).length;
+    checkbox.checked = leaves.length > 0 && checkedCount === leaves.length;
+    checkbox.indeterminate = checkedCount > 0 && checkedCount < leaves.length;
+  }
+
+  // Programmatic .checked changes don't fire 'change', so these listeners
+  // must be registered before any 'change' listener that reads the selection.
   function wireSelectAll(selectAllEl, listEl) {
+    function syncParents() {
+      // querySelectorAll is in document order (outer groups first), so walk
+      // it backwards to settle inner groups before the groups containing them.
+      var groups = Array.prototype.slice.call(listEl.querySelectorAll('.division-group'));
+      groups.reverse().forEach(function (group) {
+        syncFromLeaves(group.querySelector('input.division-parent'), leafCheckboxesIn(group));
+      });
+      syncFromLeaves(selectAllEl, leafCheckboxesIn(listEl));
+    }
+
     selectAllEl.addEventListener('change', function () {
-      checkboxesIn(listEl).forEach(function (cb) { cb.checked = selectAllEl.checked; });
+      leafCheckboxesIn(listEl).forEach(function (cb) { cb.checked = selectAllEl.checked; });
+      syncParents();
     });
-    listEl.addEventListener('change', function () {
-      selectAllEl.checked = checkboxesIn(listEl).every(function (cb) { return cb.checked; });
+    listEl.addEventListener('change', function (event) {
+      if (event.target.classList.contains('division-parent')) {
+        var group = event.target.closest('.division-group');
+        leafCheckboxesIn(group).forEach(function (cb) { cb.checked = event.target.checked; });
+      }
+      syncParents();
     });
+  }
+
+  // The division strings currently selected in `container`, and whether that
+  // is every division.
+  function selectedDivisionsIn(container) {
+    var leaves = leafCheckboxesIn(container);
+    var selected = [];
+    leaves.forEach(function (cb) {
+      if (cb.checked) selected = selected.concat(cb._values);
+    });
+    return {
+      values: selected,
+      all: leaves.every(function (cb) { return cb.checked; }),
+    };
   }
 
   // ---------- Mode A: Browse ----------
@@ -64,7 +191,7 @@
   var browseSelectAll = document.getElementById('browse-select-all');
   var regions = [];
 
-  populateDivisionCheckboxes(browseDivisionList, divisions);
+  populateDivisionCheckboxes(browseDivisionList);
   wireSelectAll(browseSelectAll, browseDivisionList);
 
   function buildRegions() {
@@ -83,7 +210,7 @@
 
       region.dataset.name = member.name.toLowerCase();
       region.dataset.answer = (member.answerText || '').toLowerCase();
-      region.dataset.division = member.division || '(none)';
+      region.dataset.division = divisionOf(member);
       browseWrap.appendChild(region);
       regions.push(region);
     });
@@ -91,10 +218,9 @@
 
   function applyBrowseFilter() {
     var query = searchBox.value.trim().toLowerCase();
-    var selectedDivisions = checkboxesIn(browseDivisionList)
-      .filter(function (cb) { return cb.checked; })
-      .map(function (cb) { return cb.value; });
-    var allDivisionsSelected = selectedDivisions.length === divisions.length;
+    var selection = selectedDivisionsIn(browseDivisionList);
+    var selectedDivisions = selection.values;
+    var allDivisionsSelected = selection.all;
 
     regions.forEach(function (region) {
       if (!query && allDivisionsSelected) {
@@ -146,12 +272,8 @@
   var shortcutsModal = document.getElementById('shortcuts-modal');
   var closeShortcutsBtn = document.getElementById('close-shortcuts');
 
-  populateDivisionCheckboxes(divisionList, divisions);
+  populateDivisionCheckboxes(divisionList);
   wireSelectAll(selectAll, divisionList);
-
-  function divisionCheckboxes() {
-    return checkboxesIn(divisionList);
-  }
 
   var pool = [];
   var current = null;
@@ -229,11 +351,9 @@
   }
 
   startBtn.addEventListener('click', function () {
-    var selected = divisionCheckboxes()
-      .filter(function (cb) { return cb.checked; })
-      .map(function (cb) { return cb.value; });
+    var selected = selectedDivisionsIn(divisionList).values;
     pool = shuffle(
-      MEMBER_DATA.filter(function (m) { return selected.indexOf(m.division || '(none)') !== -1; }).slice()
+      MEMBER_DATA.filter(function (m) { return selected.indexOf(divisionOf(m)) !== -1; }).slice()
     );
     if (!pool.length) return;
     setupEl.hidden = true;
