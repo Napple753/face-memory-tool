@@ -31,10 +31,20 @@ import progress_store
 app = FastAPI()
 
 
+class CropBox(BaseModel):
+    x: float
+    y: float
+    w: float
+    h: float
+
+
 class CompositeMember(BaseModel):
     id: str
     name: str
     photoDataUrl: str | None = None
+    # Manually adjusted crop of photoDataUrl, in that photo's own pixels;
+    # None means crop automatically around the detected face.
+    cropBox: CropBox | None = None
 
 
 class CompositeRequest(BaseModel):

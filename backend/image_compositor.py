@@ -5,7 +5,8 @@ Responsibilities:
 - Given the group photo + list of missing members (with photos or none),
   build a bottom grid of thumbnails, sized from the in-photo face crops.
   Each member photo is face-detected and cropped so the head fills its cell
-  the same way an in-photo head box does (centered crop if no face found).
+  the same way an in-photo head box does (centered crop if no face found),
+  unless the frontend sent a manually adjusted crop for it.
 - Fixed-size, left-aligned cells; auto-fit row count to the photo width;
   expose the computed layout to the frontend for a check/adjust step before finalizing.
 - Placeholder thumbnail (gray box + initials/name) for members with no photo.
@@ -17,7 +18,7 @@ import base64
 import io
 import math
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 import face_detector
 
@@ -68,46 +69,67 @@ def _make_placeholder(w: int, h: int, name: str) -> Image.Image:
     return image
 
 
-def _fit_thumbnail(image: Image.Image, w: int, h: int) -> Image.Image:
-    # Fallback when no face is found: scale to *cover* the whole cell
-    # (upscaling small photos too) and crop the overflow. The crop is biased
-    # slightly upward since a portrait's face sits above its center.
-    return ImageOps.fit(image, (w, h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.4))
-
-
-def _head_thumbnail(image: Image.Image, head: dict, w: int, h: int) -> Image.Image:
-    """Crop `image` so the head box fills a w x h cell like an in-photo head
-    box fills its own: the smallest cell-shaped region that contains the head,
-    centered on it. Kept inside the photo where it fits; where it can't (head
-    at the photo's edge), the missing area is filled with the background."""
-    aspect = w / h
-    crop_w = max(head["w"], head["h"] * aspect)
+def _cell_crop_around(box: dict, aspect: float, image_w: int, image_h: int) -> dict:
+    """The smallest region of the cell's aspect ratio (w / h) that contains
+    `box`, centered on it, shifted to stay inside the photo where it fits."""
+    crop_w = max(box["w"], box["h"] * aspect)
     crop_h = crop_w / aspect
-    left = head["x"] + head["w"] / 2 - crop_w / 2
-    top = head["y"] + head["h"] / 2 - crop_h / 2
-    if crop_w <= image.width:
-        left = min(max(left, 0), image.width - crop_w)
-    if crop_h <= image.height:
-        top = min(max(top, 0), image.height - crop_h)
+    left = box["x"] + box["w"] / 2 - crop_w / 2
+    top = box["y"] + box["h"] / 2 - crop_h / 2
+    if crop_w <= image_w:
+        left = min(max(left, 0), image_w - crop_w)
+    if crop_h <= image_h:
+        top = min(max(top, 0), image_h - crop_h)
+    return {"x": left, "y": top, "w": crop_w, "h": crop_h}
 
+
+def _centered_crop(aspect: float, image_w: int, image_h: int) -> dict:
+    """Fallback when no face is found: the largest region of the cell's
+    aspect ratio, centered horizontally and biased slightly upward since a
+    portrait's face sits above its center."""
+    if image_w / image_h > aspect:
+        crop_h = image_h
+        crop_w = image_h * aspect
+    else:
+        crop_w = image_w
+        crop_h = image_w / aspect
+    return {"x": (image_w - crop_w) * 0.5, "y": (image_h - crop_h) * 0.4, "w": crop_w, "h": crop_h}
+
+
+def _render_crop(image: Image.Image, crop: dict, w: int, h: int) -> Image.Image:
     # Paste onto a background canvas rather than Image.crop(), which fills
     # anything outside the photo with black.
-    canvas = Image.new("RGB", (max(1, round(crop_w)), max(1, round(crop_h))), BACKGROUND)
-    canvas.paste(image, (-round(left), -round(top)))
+    canvas = Image.new("RGB", (max(1, round(crop["w"])), max(1, round(crop["h"]))), BACKGROUND)
+    canvas.paste(image, (-round(crop["x"]), -round(crop["y"])))
     return canvas.resize((w, h), Image.Resampling.LANCZOS)
 
 
-def _member_thumbnail(photo_data_url: str, w: int, h: int) -> Image.Image:
+def _member_thumbnail(
+    photo_data_url: str, w: int, h: int, manual_crop: dict | None = None
+) -> tuple[Image.Image, dict]:
+    """Return the cell image and the crop used, in the photo's own pixels.
+
+    The crop is, in order of preference: `manual_crop` (set by hand in the
+    frontend), a region around the detected head so it fills the cell the
+    same way an in-photo head box does, or a centered region. Whichever it
+    is, it is normalized to the cell's aspect ratio, so a manual crop saved
+    when cells had a slightly different shape still renders undistorted."""
     photo_bytes = _data_url_bytes(photo_data_url)
     image = Image.open(io.BytesIO(photo_bytes)).convert("RGB")
-    try:
-        head = face_detector.detect_primary_head(photo_bytes)
-    except (FileNotFoundError, ValueError):
-        # Model missing, or a format Pillow reads but OpenCV can't decode.
-        head = None
-    if head is None:
-        return _fit_thumbnail(image, w, h)
-    return _head_thumbnail(image, head, w, h)
+    aspect = w / h
+    if manual_crop and manual_crop.get("w", 0) > 0 and manual_crop.get("h", 0) > 0:
+        crop = _cell_crop_around(manual_crop, aspect, image.width, image.height)
+    else:
+        try:
+            head = face_detector.detect_primary_head(photo_bytes)
+        except (FileNotFoundError, ValueError):
+            # Model missing, or a format Pillow reads but OpenCV can't decode.
+            head = None
+        if head is None:
+            crop = _centered_crop(aspect, image.width, image.height)
+        else:
+            crop = _cell_crop_around(head, aspect, image.width, image.height)
+    return _render_crop(image, crop, w, h), {k: round(v, 1) for k, v in crop.items()}
 
 
 def build_composite(
@@ -157,15 +179,26 @@ def build_composite(
 
         photo_data_url = member.get("photoDataUrl")
         if photo_data_url:
-            thumb = _member_thumbnail(photo_data_url, w, h)
+            thumb, photo_crop = _member_thumbnail(photo_data_url, w, h, member.get("cropBox"))
             location = "bottom-grid"
         else:
             thumb = _make_placeholder(w, h, member.get("name", ""))
+            photo_crop = None
             location = "placeholder"
         composite.paste(thumb, (x, y))
 
         grid_boxes.append(
-            {"memberId": member["id"], "x": x, "y": y, "w": w, "h": h, "location": location}
+            {
+                "memberId": member["id"],
+                "x": x,
+                "y": y,
+                "w": w,
+                "h": h,
+                "location": location,
+                # Region of the member's own photo shown in this cell, so the
+                # frontend's manual crop editor can start from it.
+                "photoCrop": photo_crop,
+            }
         )
 
     return {

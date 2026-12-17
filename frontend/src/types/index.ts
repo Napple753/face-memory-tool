@@ -45,6 +45,8 @@ export interface ProgressExport {
   boxes: FaceBox[]
   groupPhotoDataUrl: string
   missingPhotoOverrides: Record<string, string>
+  // Optional: older saves don't have it (no manual crops = all automatic).
+  missingPhotoCrops?: Record<string, CropBox>
   finalCompositeImageDataUrl: string
   finalCompositeWidth: number
   finalCompositeHeight: number
@@ -75,6 +77,14 @@ export interface ExcelParseResult {
   unusedSheets: string[] // sheets skipped because their header didn't match
 }
 
+// A region of a missing member's own photo, in that photo's pixels.
+export interface CropBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface GridBox {
   memberId: string
   x: number
@@ -82,6 +92,9 @@ export interface GridBox {
   w: number
   h: number
   location: 'bottom-grid' | 'placeholder'
+  // The region of the member's photo shown in this cell (manual or
+  // automatic); null for placeholders.
+  photoCrop: CropBox | null
 }
 
 export interface CompositeResult {
@@ -96,6 +109,7 @@ export interface CompositeMemberInput {
   id: string
   name: string
   photoDataUrl?: string
+  cropBox?: CropBox // manual crop; omitted = automatic (face detection)
 }
 
 export interface ExportMemberInput {

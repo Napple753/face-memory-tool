@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import type {
   ColumnMapping,
   CompositeResult,
+  CropBox,
   DetectedBox,
   ExcelParseResult,
   ExcelRow,
@@ -45,6 +46,7 @@ export const useAnnotationStore = defineStore('annotation', {
     boxes: [] as FaceBox[],
     selectedBoxId: null as string | null,
     missingPhotoOverrides: {} as Record<string, string>, // memberId -> manually uploaded photo, for the bottom grid
+    missingPhotoCrops: {} as Record<string, CropBox>, // memberId -> manually adjusted crop of their bottom-grid photo
     finalCompositeImageDataUrl: '' as string, // group photo + bottom grid merged, from the last finalized composite
     finalCompositeWidth: 0,
     finalCompositeHeight: 0,
@@ -211,6 +213,15 @@ export const useAnnotationStore = defineStore('annotation', {
       if (dataUrl) copy[memberId] = dataUrl
       else delete copy[memberId]
       this.missingPhotoOverrides = copy
+      // A manual crop was set against the previous photo's pixels -- it
+      // means nothing for a new photo, so fall back to automatic.
+      this.setMissingPhotoCrop(memberId, null)
+    },
+    setMissingPhotoCrop(memberId: string, crop: CropBox | null) {
+      const copy = { ...this.missingPhotoCrops }
+      if (crop) copy[memberId] = crop
+      else delete copy[memberId]
+      this.missingPhotoCrops = copy
     },
     applyComposite(result: CompositeResult) {
       const inPhotoBoxes = this.boxes.filter((box) => box.location === 'in-photo')
@@ -236,6 +247,7 @@ export const useAnnotationStore = defineStore('annotation', {
         boxes: this.boxes,
         groupPhotoDataUrl: this.groupPhotoDataUrl,
         missingPhotoOverrides: this.missingPhotoOverrides,
+        missingPhotoCrops: this.missingPhotoCrops,
         finalCompositeImageDataUrl: this.finalCompositeImageDataUrl,
         finalCompositeWidth: this.finalCompositeWidth,
         finalCompositeHeight: this.finalCompositeHeight,
@@ -261,6 +273,7 @@ export const useAnnotationStore = defineStore('annotation', {
       this.groupPhotoHeight = 0
       this.selectedBoxId = null
       this.missingPhotoOverrides = data.missingPhotoOverrides ?? {}
+      this.missingPhotoCrops = data.missingPhotoCrops ?? {}
       this.finalCompositeImageDataUrl = data.finalCompositeImageDataUrl ?? ''
       this.finalCompositeWidth = data.finalCompositeWidth ?? 0
       this.finalCompositeHeight = data.finalCompositeHeight ?? 0

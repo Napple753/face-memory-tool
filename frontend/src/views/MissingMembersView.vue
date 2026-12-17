@@ -31,6 +31,19 @@
               </div>
               <v-card-title class="text-body-1">{{ member.name || '(no name)' }}</v-card-title>
               <v-card-subtitle>{{ member.division }}</v-card-subtitle>
+              <div v-if="photoFor(member)" class="d-flex align-center px-4 pt-2">
+                <v-btn
+                  size="small"
+                  variant="tonal"
+                  prepend-icon="mdi-crop"
+                  @click="openCropEditor(member)"
+                >
+                  Adjust crop
+                </v-btn>
+                <v-chip v-if="store.missingPhotoCrops[member.id]" size="small" class="ml-2">
+                  Manual crop
+                </v-chip>
+              </div>
               <v-card-actions>
                 <v-file-input
                   density="compact"
@@ -44,6 +57,18 @@
             </v-card>
           </v-col>
         </v-row>
+
+        <MissingPhotoCropDialog
+          v-if="cropTarget"
+          v-model="cropDialogOpen"
+          :photo-url="photoFor(cropTarget) ?? ''"
+          :member-name="cropTarget.name"
+          :aspect="cropAspect"
+          :initial-crop="cropInitial"
+          :is-manual="!!store.missingPhotoCrops[cropTarget.id]"
+          @apply="onApplyCrop"
+          @reset="onResetCrop"
+        />
 
         <v-text-field
           v-model.number="rows"
@@ -80,7 +105,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAnnotationStore } from '../stores/annotationStore'
 import { composite } from '../utils/api'
-import type { CompositeResult, Member } from '../types'
+import MissingPhotoCropDialog from '../components/MissingPhotoCropDialog.vue'
+import type { CompositeResult, CropBox, Member } from '../types'
 
 const router = useRouter()
 const store = useAnnotationStore()
@@ -120,21 +146,29 @@ function averageInPhotoBoxSize(): { thumbWidth: number; thumbHeight: number } | 
   return { thumbWidth: Math.round(w), thumbHeight: Math.round(h) }
 }
 
+// Which photo each member had when compositeResult was generated, so a
+// grid box's photoCrop is only reused for the crop editor while it still
+// refers to the same photo (not one uploaded since).
+let compositePhotos: Record<string, string | undefined> = {}
+
 async function regenerate() {
   if (!store.groupPhotoDataUrl) return
   generating.value = true
   error.value = ''
   try {
+    const photos = Object.fromEntries(missingMembers.value.map((m) => [m.id, photoFor(m)]))
     const result = await composite({
       groupPhotoDataUrl: store.groupPhotoDataUrl,
       missingMembers: missingMembers.value.map((m) => ({
         id: m.id,
         name: m.name,
-        photoDataUrl: photoFor(m),
+        photoDataUrl: photos[m.id],
+        cropBox: photos[m.id] ? store.missingPhotoCrops[m.id] : undefined,
       })),
       rows: rows.value,
       ...averageInPhotoBoxSize(),
     })
+    compositePhotos = photos
     compositeResult.value = result
     rows.value = result.rows || null
   } catch (e) {
@@ -142,6 +176,55 @@ async function regenerate() {
   } finally {
     generating.value = false
   }
+}
+
+// ---------- Manual crop editor ----------
+const cropTarget = ref<Member | null>(null)
+const cropDialogOpen = ref(false)
+
+function gridBoxFor(memberId: string) {
+  return compositeResult.value?.gridBoxes.find((box) => box.memberId === memberId)
+}
+
+// The editor's frame keeps the grid cell's shape: taken from the last
+// preview when there is one, else from the same in-photo box size the
+// backend will size cells from (DEFAULT_THUMB_SIZE in image_compositor.py
+// when there are no in-photo boxes).
+const cropAspect = computed(() => {
+  const box = cropTarget.value && gridBoxFor(cropTarget.value.id)
+  if (box && box.w > 0 && box.h > 0) return box.w / box.h
+  const size = averageInPhotoBoxSize()
+  if (size && size.thumbWidth > 0 && size.thumbHeight > 0) return size.thumbWidth / size.thumbHeight
+  return 120 / 150
+})
+
+const cropInitial = computed((): CropBox | null => {
+  const member = cropTarget.value
+  if (!member) return null
+  const manual = store.missingPhotoCrops[member.id]
+  if (manual) return manual
+  const box = gridBoxFor(member.id)
+  if (box?.photoCrop && compositePhotos[member.id] === photoFor(member)) return box.photoCrop
+  return null
+})
+
+function openCropEditor(member: Member) {
+  cropTarget.value = member
+  cropDialogOpen.value = true
+}
+
+function onApplyCrop(crop: CropBox) {
+  if (!cropTarget.value) return
+  store.setMissingPhotoCrop(cropTarget.value.id, crop)
+  cropDialogOpen.value = false
+  regenerate()
+}
+
+function onResetCrop() {
+  if (!cropTarget.value) return
+  store.setMissingPhotoCrop(cropTarget.value.id, null)
+  cropDialogOpen.value = false
+  regenerate()
 }
 
 function finalize() {
