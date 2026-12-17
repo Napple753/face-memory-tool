@@ -34,7 +34,7 @@
         class="face-box-delete"
         title="Delete box"
         @mousedown.stop
-        @click.stop="store.removeBox(box.id)"
+        @click.stop="emit('delete-request', box.id)"
       >
         &times;
       </button>
@@ -49,6 +49,8 @@ import { useAnnotationStore } from '../stores/annotationStore'
 import type { FaceBox } from '../types'
 
 const store = useAnnotationStore()
+// Deleting is confirmed by the parent (AnnotateView), not done here.
+const emit = defineEmits<{ 'delete-request': [boxId: string] }>()
 
 const wrapRef = ref<HTMLDivElement | null>(null)
 const imgRef = ref<HTMLImageElement | null>(null)

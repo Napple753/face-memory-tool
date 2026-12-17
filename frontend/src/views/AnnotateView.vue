@@ -14,7 +14,7 @@
           <p class="text-body-2 mb-2">
             Click a box to select it, or drag it to reposition. Click and drag on empty
             photo area to draw a new box. Press Tab / Shift+Tab to jump between faces, left
-            to right, and Delete / Backspace to remove the selected face.
+            to right, and Delete / Backspace to remove the selected face (asks to confirm).
           </p>
           <v-alert
             v-if="!detecting && detectionRan && store.boxes.length === 0"
@@ -25,7 +25,7 @@
             No faces were automatically detected in this photo. Draw boxes manually by
             clicking and dragging on the photo below.
           </v-alert>
-          <FaceBoxCanvas />
+          <FaceBoxCanvas @delete-request="requestDelete" />
           <v-btn class="mt-4" :loading="detecting" @click="runDetection">
             {{ detectionRan ? 'Re-run face detection' : 'Detect faces' }}
           </v-btn>
@@ -48,12 +48,30 @@
           <v-btn color="primary" class="mt-4" @click="router.push('/missing')">Continue</v-btn>
         </v-col>
       </v-row>
+
+      <v-dialog v-model="deleteDialogOpen" max-width="420">
+        <v-card>
+          <v-card-title>Delete this face box?</v-card-title>
+          <v-card-text>
+            <template v-if="pendingDeleteName">
+              The box assigned to <strong>{{ pendingDeleteName }}</strong> will be removed.
+            </template>
+            <template v-else>The selected box (no member assigned) will be removed.</template>
+          </v-card-text>
+          <v-card-actions>
+            <v-spacer />
+            <v-btn @click="deleteDialogOpen = false">Cancel</v-btn>
+            <!-- Focused on open, so Enter confirms and Esc cancels. -->
+            <v-btn ref="confirmDeleteBtn" color="error" @click="confirmDelete">Delete</v-btn>
+          </v-card-actions>
+        </v-card>
+      </v-dialog>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAnnotationStore } from '../stores/annotationStore'
 import { detectFaces } from '../utils/api'
@@ -101,6 +119,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  // Leave keys to the confirmation dialog while it's open (Tab moves
+  // between its buttons, Backspace mustn't queue another delete).
+  if (deleteDialogOpen.value) return
+
   if (event.key === 'Tab') {
     event.preventDefault()
     event.stopPropagation()
@@ -124,9 +146,43 @@ function onKeydown(event: KeyboardEvent) {
   if ((event.key === 'Delete' || event.key === 'Backspace') && store.selectedBoxId) {
     if (isEditableTarget(event.target)) return
     event.preventDefault()
-    store.removeBox(store.selectedBoxId)
+    requestDelete(store.selectedBoxId)
   }
 }
+
+// ---------- Delete confirmation ----------
+// Both the Delete/Backspace key and a box's x button ask first: a stray
+// keypress used to silently drop a detected (and possibly already named)
+// face.
+const deleteDialogOpen = ref(false)
+const pendingDeleteId = ref<string | null>(null)
+const confirmDeleteBtn = ref<{ $el: HTMLElement } | null>(null)
+
+const pendingDeleteName = computed(() => {
+  const box = store.boxes.find((b) => b.id === pendingDeleteId.value)
+  if (!box?.memberId) return ''
+  return store.members.find((m) => m.id === box.memberId)?.name ?? ''
+})
+
+function requestDelete(boxId: string) {
+  pendingDeleteId.value = boxId
+  deleteDialogOpen.value = true
+}
+
+function confirmDelete() {
+  if (pendingDeleteId.value) store.removeBox(pendingDeleteId.value)
+  deleteDialogOpen.value = false
+}
+
+watch(deleteDialogOpen, async (open) => {
+  if (!open) {
+    pendingDeleteId.value = null
+    return
+  }
+  await nextTick()
+  // v-dialog moves focus into itself on open; wait a frame so this wins.
+  requestAnimationFrame(() => confirmDeleteBtn.value?.$el.focus())
+})
 
 onMounted(() => {
   if (store.groupPhotoDataUrl && store.boxes.length === 0) {
